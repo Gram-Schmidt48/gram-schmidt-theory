@@ -1,32 +1,26 @@
-import { ExponentialCost, FirstFreeCost, LinearCost } from "./api/Costs";
+import { ExponentialCost, FirstFreeCost, CustomCost } from "./api/Costs";
 import { Localization } from "./api/Localization";
 import { BigNumber } from "./api/BigNumber";
 import { theory } from "./api/Theory";
 import { Utils } from "./api/Utils";
 
 /*
- * GRAM-SCHMIDT CUSTOM THEORY (v5 - Fast Pacing, c1 starts at 0)
- * --------------------------------------------------------------
+ * GRAM-SCHMIDT CUSTOM THEORY (v10 - Standard Custom Theory Curve)
+ * ----------------------------------------------------------------
  * Core mathematical theme:
  *   We orthogonalize {1, x, x^2, ...} on L2([-1, 1]) to obtain Legendre polynomials.
- *   Their normalization factor grows rapidly with dimension n:
+ *   Their normalization factor grows exponentially with dimension n:
  *
- *       N(n) = sqrt(2n + 1) * (2n)! / ( 2^n * (n!)^2 )
+ *       N(n) = sqrt(2n + 1) * (2n)! / ( 2^n * (n!)^2 ) ~ sqrt(2 / pi) * 2^n
  *
- * Gameplay loop & mechanics:
- *   - c1: stepwise power sum upgrade starting at 0 at level 0
- *   - c2: power-of-two multiplier (2^level)
- *   - n: dimension level, driving the fast-growing normalization factor N(n)
- *   - gamma: dynamic projection variable unlocked by a milestone; builds up over time
- *            during a run and resets to 1 whenever you publish
- *   - beta: precision / reorthogonalization upgrade unlocked after gamma; speeds up
- *           how fast gamma accumulates
- *   - dimensional damping: denominator ((1 + 0.08 * n)^dampingExp) representing the
- *     computational cost of projecting across dimensions, eased by milestones
+ * Pacing modeled after established custom theories:
+ *   - Smooth early/mid-game progression with no runaway past e10.
+ *   - Dynamic projection gamma and precision beta add run-to-run depth after publishing.
+ *   - Progressive late-game slowdown past e400 so rho = 1e1000 acts as a steep wall.
  */
 
 // Unique theory ID used by Exponential Idle to save progress
-var id = "gram_schmidt_ct_v5";
+var id = "gram_schmidt_ct_v10";
 
 // Theory name displayed in the custom theories list
 var name = "Gram-Schmidt";
@@ -34,14 +28,14 @@ var name = "Gram-Schmidt";
 // Short description shown in the theory selection card
 var description =
     "Orthogonalize 1, x, x^2, ... step by step. " +
-    "Build up dynamic projection factor gamma, stabilize with beta, " +
-    "and push tau fast with high scaling.";
+    "Balanced custom theory pacing: no e10 runaway, smooth mid-game, " +
+    "and a steep late-game wall well before e1000.";
 
 // Author name shown in theory details
 var authors = "Mathéo48";
 
 // Incrementing version number for tracking script updates
-var version = 5;
+var version = 10;
 
 // Primary currency (rho) and normal upgrade references
 var currency;
@@ -53,13 +47,13 @@ var nExp, c1Exp, unlockGamma, gammaExp, unlockBeta, dampingMilestone;
 // Dynamic state variable: starts at 1 and grows during each run until publish
 var gamma = BigNumber.ONE;
 
-// ---- Fast pacing tuning constants ----
-var TAU_POWER = 0.8;         // tau = (max rho)^0.8 for fast tau progression
-var PUB_POWER = 0.24;        // Strong publication multiplier exponent
-var N_EXP_STEP = 0.06;       // +0.06 to N(n) exponent per milestone level (4 levels -> +0.24)
+// ---- Pacing constants modeled on custom theory curves ----
+var TAU_POWER = 0.7;         // tau = (max rho)^0.7 for responsive tau growth
+var PUB_POWER = 0.12;        // Publication multiplier exponent
+var N_EXP_STEP = 0.03;       // +0.03 to N(n) exponent per milestone level (4 levels -> +0.12)
 var C1_EXP_STEP = 0.05;      // +0.05 to c1 exponent per milestone level (4 levels -> +0.20)
-var GAMMA_EXP_STEP = 0.08;   // +0.08 to gamma exponent per milestone level (4 levels -> +0.32)
-var DAMPING_STEP = 0.08;     // Reduces dimensional damping exponent by 0.08 per level (3 levels)
+var GAMMA_EXP_STEP = 0.05;   // +0.05 to gamma exponent per milestone level (4 levels -> +0.20)
+var DAMPING_STEP = 0.10;     // Reduces dimensional damping exponent by 0.10 per level (3 levels)
 
 // Initializes currency, upgrades, permanent upgrades, milestones, and initial visibility
 var init = () =>
@@ -70,25 +64,25 @@ var init = () =>
     // Normal upgrade 0: c1 (starts at 0 at level 0, then uses a stepwise power sum)
     {
         let getDesc = (level) => "c_1 = " + getC1(level).toString(0);
-        c1 = theory.createUpgrade(0, currency, new FirstFreeCost(new ExponentialCost(8, Math.log2(1.36))));
+        c1 = theory.createUpgrade(0, currency, new FirstFreeCost(new ExponentialCost(8, Math.log2(1.62))));
         c1.getDescription = (_) => Utils.getMath(getDesc(c1.level));
         c1.getInfo = (amount) => Utils.getMathTo(getDesc(c1.level), getDesc(c1.level + amount));
     }
 
-    // Normal upgrade 1: c2 = 2^level (strong multiplier with balanced cost growth)
+    // Normal upgrade 1: c2 = 2^level
     {
         let getDesc = (level) => "c_2 = 2^{" + level + "}";
         let getInfo = (level) => "c_2 = " + getC2(level).toString(0);
-        c2 = theory.createUpgrade(1, currency, new ExponentialCost(65, Math.log2(3.6)));
+        c2 = theory.createUpgrade(1, currency, new ExponentialCost(75, Math.log2(7.3)));
         c2.getDescription = (_) => Utils.getMath(getDesc(c2.level));
         c2.getInfo = (amount) => Utils.getMathTo(getInfo(c2.level), getInfo(c2.level + amount));
     }
 
-    // Normal upgrade 2: dimension n (scales N(n) with friendly cost growth)
+    // Normal upgrade 2: dimension n
     {
         let getDesc = (level) => "n = " + level;
         let getInfo = (level) => "N = " + getN(level).toString(2);
-        n = theory.createUpgrade(2, currency, new ExponentialCost(900, Math.log2(3.1)));
+        n = theory.createUpgrade(2, currency, new ExponentialCost(1000, Math.log2(9.5)));
         n.getDescription = (_) => Utils.getMath(getDesc(n.level));
         n.getInfo = (amount) => Utils.getMathTo(getInfo(n.level), getInfo(n.level + amount));
     }
@@ -96,7 +90,7 @@ var init = () =>
     // Normal upgrade 3: beta (precision / reorthogonalization factor, unlocked after gamma)
     {
         let getDesc = (level) => "\\beta = " + getBeta(level).toString(2);
-        betaUpgrade = theory.createUpgrade(3, currency, new ExponentialCost(1e11, Math.log2(6.5)));
+        betaUpgrade = theory.createUpgrade(3, currency, new ExponentialCost(1e11, Math.log2(6.8)));
         betaUpgrade.getDescription = (_) => Utils.getMath(getDesc(betaUpgrade.level));
         betaUpgrade.getInfo = (amount) => Utils.getMathTo(getDesc(betaUpgrade.level), getDesc(betaUpgrade.level + amount));
     }
@@ -106,8 +100,11 @@ var init = () =>
     theory.createBuyAllUpgrade(1, currency, 1e11);
     theory.createAutoBuyerUpgrade(2, currency, 1e16);
 
-    // Milestone points start early at log10(tau) = 4 and step by 10 (4, 14, 24, 34, ...)
-    theory.setMilestoneCost(new LinearCost(4, 10));
+    // Milestone thresholds in log10(tau): starts at e6 and steps by 13 (6, 19, 32, 45, ...)
+    theory.setMilestoneCost(new CustomCost((level) =>
+    {
+        return BigNumber.from(Math.round(6 + 13 * level));
+    }));
 
     // Milestone 0: raises the exponent of normalization factor N(n) (4 levels)
     {
@@ -149,7 +146,7 @@ var init = () =>
         unlockBeta.boughtOrRefunded = (_) => { updateAvailability(); theory.invalidateSecondaryEquation(); };
     }
 
-    // Milestone 5: reduces dimensional damping exponent so high n is less punishing (3 levels)
+    // Milestone 5: reduces dimensional damping exponent (3 levels, floored at 0.20)
     {
         dampingMilestone = theory.createMilestoneUpgrade(5, 3);
         dampingMilestone.description = Utils.getMath("\\text{Reduce } n\\text{-damping by } " + DAMPING_STEP.toFixed(2));
@@ -179,11 +176,11 @@ var postPublish = () =>
     theory.invalidateSecondaryEquation();
 }
 
-// Returns the current exponent used on the dimensional damping denominator (clamped at 0.02)
+// Returns the current exponent on the dimensional damping denominator (clamped at 0.20)
 var getDampingExponent = () =>
 {
-    let base = 0.22 - DAMPING_STEP * dampingMilestone.level;
-    return Math.max(0.02, base);
+    let base = 0.50 - DAMPING_STEP * dampingMilestone.level;
+    return Math.max(0.20, base);
 }
 
 // Computes the damping factor in the denominator: (1 + 0.08 * n)^dampingExponent
@@ -213,10 +210,10 @@ var tick = (elapsedTime, multiplier) =>
 
         // Safe BigNumber log10 coupling from c1 so very large values never overflow JS numbers
         let c1Log10 = c1Val.max(BigNumber.ONE).log10();
-        let c1Coupling = BigNumber.ONE + c1Log10.max(BigNumber.ZERO) * BigNumber.from(0.5);
+        let c1Coupling = BigNumber.ONE + c1Log10.max(BigNumber.ZERO) * BigNumber.from(0.35);
 
-        // Light saturation on gamma' so momentum builds briskly
-        let slowDown = BigNumber.ONE + BigNumber.from(0.04) * gamma.pow(BigNumber.from(0.35));
+        // Smooth sublinear saturation on gamma' so runs build momentum cleanly
+        let slowDown = BigNumber.ONE + BigNumber.from(0.16) * gamma.pow(BigNumber.from(0.50));
 
         let gammaDot = (betaFactor * nFactor * c1Coupling) / slowDown;
         gamma += dt * gammaDot;
@@ -255,8 +252,8 @@ var getSecondaryEquation = () =>
     if (unlockGamma.level > 0)
     {
         let gammaEq = unlockBeta.level > 0
-            ? "\\dot{\\gamma} = \\frac{\\beta \\sqrt{n+1}\\,(1 + 0.5\\log_{10} c_1)}{1 + 0.04\\gamma^{0.35}}"
-            : "\\dot{\\gamma} = \\frac{\\sqrt{n+1}\\,(1 + 0.5\\log_{10} c_1)}{1 + 0.04\\gamma^{0.35}}";
+            ? "\\dot{\\gamma} = \\frac{\\beta \\sqrt{n+1}\\,(1 + 0.35\\log_{10} c_1)}{1 + 0.16\\gamma^{0.50}}"
+            : "\\dot{\\gamma} = \\frac{\\sqrt{n+1}\\,(1 + 0.35\\log_{10} c_1)}{1 + 0.16\\gamma^{0.50}}";
         line2 += "\\quad " + gammaEq;
     }
     return "\\begin{matrix}" + line1 + "\\\\" + line2 + "\\end{matrix}";
@@ -278,7 +275,7 @@ var get2DGraphValue = () =>
 // c1 starts at 0 at level 0 and follows the stepwise power sum from level 1 onward
 var getC1 = (level) => level === 0 ? BigNumber.ZERO : Utils.getStepwisePowerSum(level, 2, 10, 1);
 var getC2 = (level) => BigNumber.TWO.pow(level);
-var getBeta = (level) => BigNumber.ONE + BigNumber.from(0.5) * BigNumber.from(level);
+var getBeta = (level) => BigNumber.ONE + BigNumber.from(0.42) * BigNumber.from(level);
 
 // Cached log10(N(n)) via recurrence ratio sqrt((2k+1)(2k+3)) / (k+1)
 var logNCache = [0];
